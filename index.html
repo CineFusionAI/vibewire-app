@@ -727,9 +727,12 @@
             </div>
         </div>
     </footer>
-
+  
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  
 <script>
         // --- VARIABLES ---
+        const socket = io("https://vibewire-server.onrender.com"); // ADDED: Connect to server
         let currentMode = null; // 'text', 'video', 'group'
         let isConnected = false;
         let isMuted = false;
@@ -737,6 +740,11 @@
         let isScreenSharing = false;
         let currentUserNickname = "You";
         let groupParticipants = 1; 
+
+        // ADDED: WebRTC Variables
+        let localStream;
+        let peerConnection;
+        let currentPartnerId = null;
 
         // --- ELEMENTS ---
         const homeSection = document.getElementById('home-section');
@@ -752,7 +760,7 @@
         const groupVideoContainer = document.getElementById('group-video-container');
         const systemMsgArea = document.getElementById('system-msg-area');
         const videoQuickNote = document.getElementById('video-quick-note');
-         
+          
         // --- NAVIGATION & MODALS ---
         function showPage(page) {
             if (page === 'home') {
@@ -780,7 +788,24 @@
             document.getElementById(id).classList.add('hidden');
         }
 
+        // UPDATED: Now requests camera for video chat
         function openSettingsModal() {
+            const nick = document.getElementById('nickname-input').value.trim();
+            currentUserNickname = nick || "You";
+            
+            // Switch to Chat UI
+            homeSection.classList.add('hidden');
+            chatSection.classList.remove('hidden');
+
+            // If entering video mode, get local stream
+            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                navigator.mediaDevices.getUserMedia({video: true, audio: true}).then(stream => {
+                    localStream = stream;
+                    const localVid = document.getElementById('local-video');
+                    if(localVid) localVid.srcObject = stream;
+                }).catch(e => console.log("Camera blocked or not found."));
+            }
+            
             openModal('settings-modal');
         }
 
@@ -825,7 +850,7 @@
                 // Mobile sizing and resizing logic
                 if (window.innerWidth < 1024) {
                     chatWrapper.classList.remove('h-full');
-                    chatWrapper.classList.add('h-[35vh]', 'resizable-chat'); // Smaller and resizable on mobile
+                    chatWrapper.classList.add('h-[35vh]', 'resizable-chat'); 
                 }
                 
             } else if (mode === 'group') {
@@ -856,11 +881,15 @@
             } else {
                 // We are preserving chat, but we need to "reconnect" video visually
                 if(mode === 'video' || mode === 'group') {
-                   // Mock upgrade sequence
                    videoLoader.classList.remove('hidden');
+                   
+                   // NEW: If upgrading, we need to re-negotiate the WebRTC connection for video
+                   // We emit find_partner again with the current interest to let the server know
+                   const interestValue = document.getElementById('interest-input').value.trim();
+                   socket.emit("find_partner", { interest: interestValue });
+
                    setTimeout(() => {
                        videoLoader.classList.add('hidden');
-                       // Show quick note instead of bubble
                        videoQuickNote.innerText = "System: Switched to Video Mode.";
                        videoQuickNote.classList.remove('hidden');
                        setTimeout(() => videoQuickNote.classList.add('hidden'), 3000);
@@ -869,6 +898,7 @@
             }
         }
 
+        // UPDATED: Now talks to the server to find a partner
         function nextPartner() {
             // Reset UI
             stoppedOverlay.classList.add('hidden');
@@ -926,12 +956,12 @@
             if(currentMode === 'video') videoLoader.classList.remove('hidden');
             if(currentMode === 'group') groupLoader.classList.remove('hidden');
 
-            // Simulate Connection Delay
-            setTimeout(() => {
-                connect();
-            }, 2000);
+            // NEW: Signal server to find a partner
+            if (peerConnection) peerConnection.close();
+            socket.emit("find_partner", { interest });
         }
 
+        // Keep your original Connect UI animation, but call it when server matches
         function connect() {
             // 1. Show "Securing Link" Pop-up Animation
             const loadingHTML = `
@@ -959,7 +989,6 @@
 
             // 2. After 2 Seconds: Show "Connected" + "Start Conversation" Placeholder
             setTimeout(() => {
-                // Show Empty State Placeholder
                 messagesDiv.innerHTML = `
                     <div id="chat-placeholder" class="h-full w-full flex flex-col items-center justify-center text-gray-300 opacity-60 select-none animate-pulse">
                         <div class="bg-gray-100/10 p-4 rounded-full mb-3">
@@ -970,7 +999,6 @@
                     </div>
                 `;
 
-                // Update Header Status
                 isConnected = true;
                 msgInput.disabled = false;
                 msgInput.focus();
@@ -979,33 +1007,7 @@
                 
                 videoLoader.classList.add('hidden');
                 groupLoader.classList.add('hidden');
-
-                // 3. WAIT 3 SECONDS BEFORE STRANGER CHATS (So you see the placeholder)
-                setTimeout(() => {
-                    // Check if user hasn't disconnected
-                    if(!isConnected) return;
-
-                    if (currentMode === 'group') {
-                        videoQuickNote.innerText = "System: Connected to Group Room #492.";
-                        videoQuickNote.classList.remove('hidden');
-                        setTimeout(() => videoQuickNote.classList.add('hidden'), 4000);
-                        receiveMessage("Hello everyone! Anyone from London?");
-                    } else {
-                        const interest = document.getElementById('interest-input').value.trim();
-                        if(interest) {
-                            receiveMessage(`Hi! I see you like ${interest} too.`);
-                            document.getElementById('match-interest-tag').classList.remove('hidden');
-                            document.getElementById('match-interest-tag').innerText = interest.toUpperCase();
-                        } else {
-                            const openers = ["Hey there!", "Hi, where are you from?", "Hello stranger", "M or F?"];
-                            const randomMsg = openers[Math.floor(Math.random() * openers.length)];
-                            receiveMessage(randomMsg);
-                            document.getElementById('match-interest-tag').classList.add('hidden');
-                        }
-                    }
-                }, 3000); // <--- 3 Second Delay for Stranger
-                
-            }, 2000); // <--- 2 Second Loading
+            }, 2000); 
         }
 
         function stopChat(silent = false) {
@@ -1014,10 +1016,10 @@
             document.getElementById('chat-status').innerText = "Disconnected";
             document.getElementById('status-dot').className = "w-2 h-2 rounded-full bg-red-500";
             
+            socket.emit("leave_chat"); // NEW: Tell server we left
+
             if (!silent) {
                 stoppedOverlay.classList.remove('hidden');
-                
-                // Specific Text Updates
                 const title = document.getElementById('end-title');
                 const sub = document.getElementById('end-subtitle');
                 
@@ -1028,40 +1030,30 @@
                 }
                 sub.innerText = "You disconnected from the stranger.";
 
-                // Clear Inputs as requested
                 document.getElementById('nickname-input').value = "";
                 document.getElementById('interest-input').value = "";
             }
         }
 
+        // UPDATED: Sends real message to partner
         function sendMessage() {
             const text = msgInput.value.trim();
             if (!text || !isConnected) return;
             
             addBubble(text, true);
+            socket.emit("chat_message", { target: currentPartnerId, message: text }); // NEW: Socket emit
             msgInput.value = '';
-
-            // Auto Reply Mock
-            setTimeout(() => {
-                if(isConnected) {
-                    const replies = ["That's cool!", "Where are you from?", "LOL", "Tell me more."];
-                    addBubble(replies[Math.floor(Math.random() * replies.length)], false);
-                }
-            }, 1500);
         }
 
         function addBubble(text, isMe) {
-            // --- FIX: DETECT & REMOVE PLACEHOLDER ---
             const placeholder = document.getElementById('chat-placeholder');
             if (placeholder) {
-                placeholder.remove(); // Hides the "Start Conversation" screen
+                placeholder.remove(); 
             }
-            // ----------------------------------------
 
             const div = document.createElement('div');
             
             if (isMe) {
-                // YOUR MESSAGE
                 div.className = "flex w-full justify-end mb-2";
                 div.innerHTML = `
                     <div class="flex flex-col items-end max-w-[85%]">
@@ -1072,7 +1064,6 @@
                     </div>
                 `;
             } else {
-                // STRANGER MESSAGE
                 div.className = "flex w-full justify-start mb-2";
                 div.innerHTML = `
                     <div class="flex flex-col items-start max-w-[85%]">
@@ -1096,6 +1087,7 @@
 
         function toggleMute() {
             isMuted = !isMuted;
+            if(localStream) localStream.getAudioTracks()[0].enabled = !isMuted; // REAL TRACK TOGGLE
             const btns = [document.getElementById('btn-mute'), document.getElementById('group-btn-mute')];
             const groupIcon = document.getElementById('group-mute-icon');
 
@@ -1112,7 +1104,6 @@
                 }
             });
             
-            // Group specific icon logic
             if(groupIcon) {
                 if(isMuted) groupIcon.classList.remove('hidden');
                 else groupIcon.classList.add('hidden');
@@ -1121,9 +1112,9 @@
 
         function toggleVideo() {
             isVideoOff = !isVideoOff;
+            if(localStream) localStream.getVideoTracks()[0].enabled = !isVideoOff; // REAL TRACK TOGGLE
             const btns = [document.getElementById('btn-video'), document.getElementById('group-btn-video')];
             const overlay = document.getElementById('local-video-muted-overlay');
-            const groupVideo = document.getElementById('group-local-video'); // could fade this or something
 
             btns.forEach(btn => {
                 if(!btn) return;
@@ -1160,10 +1151,8 @@
 
         function requestVideoCall() {
             if(!isConnected) return;
-            
             const btn = document.getElementById('request-call-btn');
             btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
-            
             setTimeout(() => {
                 btn.innerHTML = '<i class="fa-solid fa-video"></i>';
                 startChat('video', true);
@@ -1187,7 +1176,6 @@
 
         // --- POLL FEATURE ---
         
-        // Add dynamic option field
         function addPollOption() {
             const container = document.getElementById('poll-options-container');
             const count = container.querySelectorAll('input').length + 1;
@@ -1202,7 +1190,6 @@
         function submitPoll(e) {
             e.preventDefault();
             const q = document.getElementById('poll-question').value;
-            // Get all options
             const inputs = document.querySelectorAll('.poll-option-input');
             const options = Array.from(inputs).map(input => input.value).filter(val => val.trim() !== "");
 
@@ -1216,46 +1203,24 @@
                 return;
             }
 
-            // Create Poll Bubble for Me
             addPollBubble(q, options, true);
             closeModal('poll-modal');
             e.target.reset();
             
-            // Reset options to just 2 defaults
             const container = document.getElementById('poll-options-container');
             container.innerHTML = `
                 <label class="text-xs text-text-muted block">Options</label>
                 <input type="text" class="poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2" required placeholder="Option 1">
                 <input type="text" class="poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2" required placeholder="Option 2">
             `;
-
-            // Simulate Stranger Vote
-            setTimeout(() => {
-                addPollBubble(q, options, false);
-                
-                // Random vote simulation
-                setTimeout(() => {
-                    const pollId = document.querySelector('.bubble-poll:last-child').id; // rough targeting
-                    if(pollId) {
-                        const randomIdx = Math.floor(Math.random() * options.length);
-                        // Mock vote by calling logic directly, passing null as btn since we don't have the stranger's button ref
-                        // We need a helper to update UI without button click
-                        updatePollUI(pollId, randomIdx);
-                    }
-                }, 2000);
-                
-            }, 1000);
         }
 
-        // State storage for polls (simple in-memory)
-        const pollData = {}; // { pollId: { votes: [0, 0, ...], total: 0 } }
+        const pollData = {}; 
 
         function addPollBubble(question, options, isMe) {
              const div = document.createElement('div');
              div.className = `flex w-full ${isMe ? 'justify-end' : 'justify-start'} mb-1`;
              const pollId = 'poll-' + Math.floor(Math.random() * 100000);
-             
-             // Initialize Data
              pollData[pollId] = { votes: new Array(options.length).fill(0), total: 0 };
              
              let optionsHTML = '';
@@ -1287,36 +1252,28 @@
         }
 
         function votePoll(btn, pollId, optionIndex) {
-            // UI Feedback
             if(btn) {
                 const pollDiv = document.getElementById(pollId);
                 const buttons = pollDiv.querySelectorAll('button');
-                buttons.forEach(b => b.disabled = true); // Prevent multiple votes per user instance
+                buttons.forEach(b => b.disabled = true);
                 btn.classList.add('border-brand-yellow');
                 btn.classList.remove('border-white/10');
             }
-
             updatePollUI(pollId, optionIndex);
         }
 
         function updatePollUI(pollId, optionIndex) {
             const data = pollData[pollId];
             if(!data) return;
-
-            // Increment Vote
             data.votes[optionIndex]++;
             data.total++;
-
-            // Update Total Text
             const totalEl = document.getElementById(`${pollId}-total`);
             if(totalEl) totalEl.innerText = data.total;
 
-            // Update All Bars
             data.votes.forEach((voteCount, idx) => {
                 const percentage = ((voteCount / data.total) * 100).toFixed(0) + '%';
                 const bar = document.getElementById(`${pollId}-bar-${idx}`);
                 const countText = document.getElementById(`${pollId}-count-${idx}`);
-                
                 if(bar) bar.style.width = percentage;
                 if(countText) countText.innerText = percentage;
             });
@@ -1341,7 +1298,6 @@
             el.innerText = count.toLocaleString();
         }, 3000);
 
-        // Handle window resize to adjust layout classes dynamically if needed
         window.addEventListener('resize', () => {
              const chatWrapper = document.getElementById('chat-column-wrapper');
              if(currentMode === 'video' || currentMode === 'group') {
@@ -1355,64 +1311,1427 @@
              }
         });
 
-    </script>
-  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script>
-    // 1. CONNECT TO YOUR SERVER
-    const socket = io("https://vibewire-server.onrender.com"); 
+        // ==========================================
+        // ADDED: REAL SERVER SIGNALING LISTENERS
+        // ==========================================
 
-    const localVideo = document.getElementById('local-video');
-    const remoteVideo = document.getElementById('remote-video');
-    let localStream;
-    let peerConnection;
-
-    // 2. ACTIVATE BUTTONS
-    // We overwrite the existing 'openSettingsModal' function to start the chat
-    window.openSettingsModal = function() {
-        document.getElementById('home-section').style.display = 'none';
-        document.getElementById('chat-section').classList.remove('hidden');
-        document.getElementById('chat-section').style.display = 'flex';
-
-        navigator.mediaDevices.getUserMedia({video: true, audio: true}).then(stream => {
-            localStream = stream;
-            localVideo.srcObject = stream;
-            socket.emit('find_partner'); // Tell server we are ready
-        });
-    };
-
-    // 3. HANDLE CONNECTIONS
-    socket.on('matched', async ({ partner, initiator }) => {
-        document.getElementById('searching-text').innerText = "PARTNER FOUND!";
-        const pc = new RTCPeerConnection({ iceServers: [{urls: 'stun:stun.l.google.com:19302'}] });
-        peerConnection = pc;
-
-        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-
-        pc.ontrack = e => remoteVideo.srcObject = e.streams[0];
-
-        pc.onicecandidate = e => {
-            if(e.candidate) socket.emit('signal', { target: partner, signal: { type: 'candidate', candidate: e.candidate } });
-        };
-
-        if (initiator) {
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            socket.emit('signal', { target: partner, signal: { type: 'sdp', sdp: offer } });
-        }
-    });
-
-    socket.on('signal', async ({ signal }) => {
-        if (signal.type === 'sdp') {
-            await peerConnection.setRemoteDescription(signal.sdp);
-            if (signal.sdp.type === 'offer') {
-                const answer = await peerConnection.createAnswer();
-                await peerConnection.setLocalDescription(answer);
-                socket.emit('signal', { target: peerConnection.partner, signal: { type: 'sdp', sdp: answer } }); 
+        socket.on('matched', async ({ partner, initiator }) => {
+            currentPartnerId = partner;
+            connect(); // Triggers your original "Securing Link" animation
+            
+            // Setup WebRTC
+            peerConnection = new RTCPeerConnection({ iceServers: [{urls: 'stun:stun.l.google.com:19302'}] });
+            
+            if (localStream) {
+                localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
             }
-        } else if (signal.type === 'candidate') {
-            await peerConnection.addIceCandidate(signal.candidate);
+
+            peerConnection.ontrack = e => {
+                const remoteVid = document.getElementById('remote-video');
+                if(remoteVid) remoteVid.srcObject = e.streams[0];
+            };
+
+            peerConnection.onicecandidate = e => {
+                if(e.candidate) socket.emit('signal', { target: partner, signal: { type: 'candidate', candidate: e.candidate } });
+            };
+
+            if (initiator) {
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+                socket.emit('signal', { target: partner, signal: { type: 'sdp', sdp: offer } });
+            }
+        });
+
+        socket.on('signal', async ({ signal }) => {
+            if (!peerConnection) return;
+            if (signal.type === 'sdp') {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+                if (signal.sdp.type === 'offer') {
+                    const answer = await peerConnection.createAnswer();
+                    await peerConnection.setLocalDescription(answer);
+                    socket.emit('signal', { target: currentPartnerId, signal: { type: 'sdp', sdp: answer } });
+                }
+            } else if (signal.type === 'candidate') {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        });
+
+        socket.on('chat_message', (msg) => {
+            addBubble(msg, false); // Real stranger message
+        });
+
+        socket.on('partner_left', () => {
+            stopChat(false);
+        });
+
+    </script>
+</body>
+</html><!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>VibeWire | Anonymous Connections</title>
+    <meta name="description" content="VibeWire - Anonymous Text and Video Chat. Connect instantly with strangers worldwide.">
+
+    <!-- Google Fonts: Poppins (Display) and Inter (Body) -->
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Tailwind Config -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'brand-yellow': '#FFD600',
+                        'brand-black': '#141414',
+                        'brand-dark': '#1c1c1c',
+                        'brand-gray': '#282828',
+                        'text-light': '#E0E0E0',
+                        'text-muted': '#A0A0A0',
+                        'glass': 'rgba(28, 28, 28, 0.7)',
+                    },
+                    fontFamily: {
+                        poppins: ['Poppins', 'sans-serif'],
+                        inter: ['Inter', 'sans-serif'],
+                    },
+                    animation: {
+                        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                        'float': 'float 6s ease-in-out infinite',
+                        'fade-in': 'fadeIn 0.3s ease-out forwards',
+                        'scale-up': 'scaleUp 0.3s ease-out forwards',
+                        'slide-up': 'slideUp 0.4s ease-out forwards',
+                    },
+                    keyframes: {
+                        float: {
+                            '0%, 100%': { transform: 'translateY(0)' },
+                            '50%': { transform: 'translateY(-10px)' },
+                        },
+                        fadeIn: {
+                            '0%': { opacity: '0' },
+                            '100%': { opacity: '1' },
+                        },
+                        scaleUp: {
+                            '0%': { transform: 'scale(0.9)', opacity: '0' },
+                            '100%': { transform: 'scale(1)', opacity: '1' },
+                        },
+                        slideUp: {
+                            '0%': { transform: 'translateY(20px)', opacity: '0' },
+                            '100%': { transform: 'translateY(0)', opacity: '1' },
+                        }
+                    }
+                }
+            }
         }
-    });
-</script>
+    </script>
+
+    <style>
+        /* Custom Styles & Utilities */
+        body {
+            background-color: #141414;
+            color: #E0E0E0;
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+            background-image: linear-gradient(to bottom, rgba(20,20,20,0.9), rgba(20,20,20,1)), url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23333333' fill-opacity='0.1'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+        }
+
+        .glass-panel {
+            background: rgba(40, 40, 40, 0.6);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        .text-gradient {
+            background: linear-gradient(to right, #FFD600, #FFF599);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .bubble-me {
+            background-color: #FFD600;
+            color: #141414;
+            border-bottom-right-radius: 0;
+            margin-right: 0;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+        
+        .bubble-stranger {
+            background-color: #282828;
+            color: #E0E0E0;
+            border-bottom-left-radius: 0;
+            margin-left: 0;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+
+        .bubble-poll {
+            background-color: #282828;
+            border: 1px solid rgba(255, 214, 0, 0.3);
+            color: white;
+            width: 100%;
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #141414;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #333;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #FFD600;
+        }
+
+        .loader span {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #FFD600;
+            animation: loader 1s infinite alternate;
+        }
+        .loader span:nth-child(2) { animation-delay: 0.2s; }
+        .loader span:nth-child(3) { animation-delay: 0.4s; }
+        @keyframes loader {
+            from { transform: translateY(0); opacity: 0.5; }
+            to { transform: translateY(-10px); opacity: 1; }
+        }
+
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        /* Resizable Chat Box for Mobile */
+        .resizable-chat {
+            resize: vertical;
+            overflow: auto;
+            min-height: 150px;
+            max-height: 80vh;
+        }
+    </style>
+</head>
+
+<body class="bg-brand-black selection:bg-brand-yellow selection:text-brand-black flex flex-col min-h-screen">
+
+    <!-- Navigation -->
+    <nav class="fixed w-full z-50 bg-brand-black/90 backdrop-blur-md border-b border-white/5 py-4 px-6 lg:px-12 transition-all duration-300">
+        <div class="max-w-7xl mx-auto flex justify-between items-center">
+            <!-- Logo -->
+            <a href="#" onclick="showPage('home')" class="text-2xl font-poppins font-extrabold tracking-tighter hover:scale-105 transition-transform select-none flex items-center gap-2">
+                <span>Vibe<span class="text-brand-yellow">Wire</span></span>
+            </a>
+
+            <!-- Desktop Menu -->
+            <div class="hidden md:flex items-center space-x-6 text-sm font-medium tracking-wide">
+                <div class="px-4 py-1.5 bg-brand-gray rounded-full border border-white/5 flex items-center gap-2 shadow-inner">
+                    <div class="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                    <span class="text-xs text-text-muted font-mono"><span id="online-count">14,203</span> Online</span>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content Area -->
+    <main class="flex-grow pt-20 relative">
+
+        <!-- ==================== HOMEPAGE SECTION ==================== -->
+        <div id="home-section">
+            
+            <!-- UNIVERSAL HERO SECTION (Unified Design for Mobile & Desktop) -->
+            <section class="min-h-[85vh] flex items-center relative overflow-hidden pb-12">
+                <!-- Background Globs -->
+                <div class="absolute top-1/4 left-10 w-96 h-96 bg-brand-yellow rounded-full mix-blend-overlay filter blur-[120px] opacity-10 animate-pulse-slow"></div>
+                <div class="absolute bottom-1/4 right-10 w-80 h-80 bg-purple-900 rounded-full mix-blend-overlay filter blur-[120px] opacity-20"></div>
+
+                <div class="max-w-7xl mx-auto px-6 grid lg:grid-cols-2 gap-12 items-center relative z-10 w-full">
+                    <!-- Text Content (Responsive Center/Left) -->
+                    <!-- Updated: Forced Flex Column and Center alignment for Mobile -->
+                    <div class="space-y-6 flex flex-col items-center lg:items-start text-center lg:text-left w-full">
+                        <span class="inline-block py-1 px-3 rounded-full border border-brand-yellow/30 bg-brand-yellow/10 text-brand-yellow text-xs font-bold tracking-widest uppercase backdrop-blur-sm">
+                            Connect • Chat • Vibe
+                        </span>
+                        <h1 class="text-5xl md:text-7xl font-poppins font-extrabold leading-tight">
+                            Talk to Strangers.<br>
+                            <span class="text-gradient">Make Friends.</span>
+                        </h1>
+                        <p class="text-lg text-text-muted max-w-xl mx-auto lg:mx-0 font-light leading-relaxed mb-4 text-center lg:text-left">
+                            Skip the sign-up. Experience anonymous, encrypted, and fast connections with people from around the globe.
+                        </p>
+
+                        <!-- HERO BUTTON -->
+                        <div class="flex flex-col sm:flex-row gap-4 justify-center lg:justify-start w-full sm:w-auto">
+                            <button onclick="openSettingsModal()" class="px-8 py-5 bg-brand-yellow text-brand-black font-extrabold text-xl rounded-2xl transition-all transform hover:scale-105 shadow-[0_4px_30px_rgba(255,214,0,0.3)] flex items-center justify-center gap-3 w-full sm:w-auto">
+                                <span>Start Matching Now</span>
+                                <i class="fa-solid fa-arrow-right"></i>
+                            </button>
+                        </div>
+                        
+                        <div class="pt-4 text-xs text-text-muted text-center lg:text-left">
+                            By clicking Start, you agree to our <button onclick="openModal('terms-modal')" class="text-brand-yellow hover:underline">Terms & Safety Guidelines</button>.
+                        </div>
+                    </div>
+
+                    <!-- Hero Visual (Desktop 3D Phone) -->
+                    <div class="relative hidden lg:block h-[600px]">
+                        <!-- Abstract Phone Display -->
+                        <div class="absolute inset-0 flex items-center justify-center">
+                            <div class="w-72 h-[500px] border-4 border-brand-gray rounded-[3rem] bg-brand-black/50 backdrop-blur-xl relative overflow-hidden shadow-2xl animate-float">
+                                <!-- Fake Interface inside phone -->
+                                <div class="h-full w-full flex flex-col">
+                                    <div class="h-1/2 bg-gray-800 relative">
+                                        <div class="absolute inset-0 flex items-center justify-center text-6xl text-white/20"><i class="fa-solid fa-user"></i></div>
+                                        <div class="absolute bottom-2 left-2 text-xs font-bold text-white bg-black/50 px-2 rounded">Stranger</div>
+                                    </div>
+                                    <div class="h-1/2 bg-gray-900 relative">
+                                        <div class="absolute inset-0 flex items-center justify-center text-6xl text-white/20"><i class="fa-solid fa-user-astronaut"></i></div>
+                                        <div class="absolute bottom-2 left-2 text-xs font-bold text-white bg-black/50 px-2 rounded">You</div>
+                                    </div>
+                                    <div class="absolute bottom-4 left-1/2 transform -translate-x-1/2 flex gap-4 z-20">
+                                        <div class="w-12 h-12 bg-red-500 rounded-full flex items-center justify-center text-white shadow-lg"><i class="fa-solid fa-phone-slash"></i></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Floating Interest Tags -->
+                        <div class="absolute top-20 right-20 bg-brand-gray/80 backdrop-blur px-4 py-2 rounded-full border border-brand-yellow/30 text-brand-yellow text-xs font-bold shadow-lg animate-float" style="animation-delay: 1s;">#Gaming</div>
+                        <div class="absolute bottom-32 left-10 bg-brand-gray/80 backdrop-blur px-4 py-2 rounded-full border border-purple-500/30 text-purple-400 text-xs font-bold shadow-lg animate-float" style="animation-delay: 2s;">#Anime</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Why VibeWire? Section -->
+            <section id="features-section" class="py-20 px-6 bg-brand-dark/50 border-t border-white/5 relative">
+                <div class="max-w-7xl mx-auto">
+                    <div class="text-center mb-16">
+                        <h2 class="text-3xl md:text-4xl font-poppins font-bold text-brand-yellow mb-4">Why VibeWire?</h2>
+                        <div class="w-20 h-1 bg-brand-yellow mx-auto rounded-full"></div>
+                        <p class="mt-4 text-text-muted">The best way to meet new people anonymously.</p>
+                    </div>
+
+                    <div class="grid md:grid-cols-2 lg:grid-cols-4 gap-8">
+                        <div class="glass-panel p-8 rounded-2xl hover:-translate-y-2 transition-transform duration-300">
+                            <div class="w-12 h-12 bg-blue-500/20 rounded-full flex items-center justify-center mb-4 text-blue-400 text-2xl"><i class="fa-solid fa-user-secret"></i></div>
+                            <h3 class="text-xl font-bold text-white mb-2">Total Anonymity</h3>
+                            <p class="text-sm text-text-muted leading-relaxed">No login required. We don't store your personal data. Your secrets are safe here.</p>
+                        </div>
+                        <div class="glass-panel p-8 rounded-2xl hover:-translate-y-2 transition-transform duration-300">
+                            <div class="w-12 h-12 bg-brand-yellow/20 rounded-full flex items-center justify-center mb-4 text-brand-yellow text-2xl"><i class="fa-solid fa-bolt"></i></div>
+                            <h3 class="text-xl font-bold text-white mb-2">Interest Matching</h3>
+                            <p class="text-sm text-text-muted leading-relaxed">Don't just talk to randoms. Enter tags like #anime or #tech to find your tribe.</p>
+                        </div>
+                        <div class="glass-panel p-8 rounded-2xl hover:-translate-y-2 transition-transform duration-300">
+                            <div class="w-12 h-12 bg-purple-500/20 rounded-full flex items-center justify-center mb-4 text-purple-400 text-2xl"><i class="fa-solid fa-video"></i></div>
+                            <h3 class="text-xl font-bold text-white mb-2">HD Video & Groups</h3>
+                            <p class="text-sm text-text-muted leading-relaxed">Crystal clear peer-to-peer video. Or join a group room to hang out with multiple people.</p>
+                        </div>
+                        <div class="glass-panel p-8 rounded-2xl hover:-translate-y-2 transition-transform duration-300">
+                            <div class="w-12 h-12 bg-green-500/20 rounded-full flex items-center justify-center mb-4 text-green-400 text-2xl"><i class="fa-solid fa-shield-halved"></i></div>
+                            <h3 class="text-xl font-bold text-white mb-2">Community Safe</h3>
+                            <p class="text-sm text-text-muted leading-relaxed">AI-driven moderation and easy reporting tools ensure a clean environment.</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+             <!-- Experience Section -->
+            <section class="py-20 px-6 relative overflow-hidden bg-brand-black">
+                <div class="max-w-7xl mx-auto grid md:grid-cols-2 gap-12 items-center">
+                    <div class="order-2 md:order-1">
+                        <h2 class="text-3xl font-poppins font-bold text-white mb-6">Experience the Future of <br><span class="text-gradient">Social Discovery</span></h2>
+                        <p class="text-text-muted leading-relaxed mb-6">
+                            VibeWire isn't just another chat app. It's a gateway to the world. Whether you're looking to practice a new language, find gaming partners, or just vent to a stranger, our platform provides the tools you need.
+                        </p>
+                        <ul class="space-y-4 mb-8">
+                            <li class="flex items-center gap-3 text-sm text-gray-300">
+                                <div class="w-8 h-8 rounded-full bg-brand-yellow/10 flex items-center justify-center"><i class="fa-solid fa-circle-check text-brand-yellow"></i></div> 
+                                <span>Zero latency global connections</span>
+                            </li>
+                            <li class="flex items-center gap-3 text-sm text-gray-300">
+                                <div class="w-8 h-8 rounded-full bg-brand-yellow/10 flex items-center justify-center"><i class="fa-solid fa-filter text-brand-yellow"></i></div>
+                                <span>Smart gender & location filters</span>
+                            </li>
+                            <li class="flex items-center gap-3 text-sm text-gray-300">
+                                <div class="w-8 h-8 rounded-full bg-brand-yellow/10 flex items-center justify-center"><i class="fa-solid fa-user-shield text-brand-yellow"></i></div>
+                                <span>Dedicated moderation team</span>
+                            </li>
+                        </ul>
+                    </div>
+                    <div class="order-1 md:order-2 glass-panel p-2 rounded-2xl rotate-2 hover:rotate-0 transition-transform duration-500">
+                        <img src="https://images.unsplash.com/photo-1529156069898-49953e39b3ac?q=80&w=1000&auto=format&fit=crop" class="rounded-xl w-full object-cover h-64 md:h-80 opacity-80" alt="Friends connecting">
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <!-- ==================== CHAT INTERFACE ==================== -->
+        <section id="chat-section" class="hidden h-[calc(100vh-80px)] max-w-7xl mx-auto px-4 py-4">
+            <div class="h-full flex flex-col lg:flex-row gap-4" id="main-layout-container">
+                
+                <!-- 1v1 Video Area -->
+                <div id="video-container" class="hidden lg:w-2/3 flex-col gap-2 relative h-1/2 lg:h-full transition-all duration-300">
+                    <div class="relative flex-grow bg-black rounded-2xl overflow-hidden border border-white/10 group shadow-2xl">
+                        <!-- Remote Video -->
+                        <video id="remote-video" autoplay playsinline class="w-full h-full object-cover bg-gray-900"></video>
+                        <div class="absolute top-4 left-4 bg-black/50 backdrop-blur px-3 py-1 rounded-full text-xs font-bold text-white flex items-center gap-2">
+                            <i class="fa-solid fa-user-secret"></i> Stranger <span id="match-interest-tag" class="hidden text-brand-yellow ml-2 text-[10px] border border-brand-yellow/30 px-1 rounded">MATCH</span>
+                        </div>
+                        
+                        <!-- Local Video (PiP) -->
+                        <div id="local-pip" class="absolute bottom-20 right-4 lg:bottom-4 lg:right-4 w-24 md:w-48 aspect-video bg-gray-800 rounded-lg overflow-hidden border-2 border-brand-yellow shadow-xl z-10 transition-all">
+                            <video id="local-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+                            <div class="absolute inset-0 bg-black flex items-center justify-center hidden" id="local-video-muted-overlay"><i class="fa-solid fa-video-slash text-white"></i></div>
+                        </div>
+
+                         <!-- Controls Bar (1v1) -->
+                         <div class="absolute bottom-6 left-1/2 transform -translate-x-1/2 flex gap-4 z-20 bg-black/50 backdrop-blur-md px-6 py-3 rounded-full border border-white/10 w-max max-w-[90%] justify-center">
+                            <button onclick="toggleMute()" id="btn-mute" class="p-3 rounded-full bg-gray-700/80 hover:bg-gray-600 text-white transition-colors" title="Mute Mic"><i class="fa-solid fa-microphone"></i></button>
+                            <button onclick="toggleVideo()" id="btn-video" class="p-3 rounded-full bg-gray-700/80 hover:bg-gray-600 text-white transition-colors" title="Stop Camera"><i class="fa-solid fa-video"></i></button>
+                            <button onclick="toggleScreenShare()" id="btn-share" class="p-3 rounded-full bg-gray-700/80 hover:bg-gray-600 text-white transition-colors" title="Share Screen"><i class="fa-solid fa-display"></i></button>
+                            <button onclick="stopChat()" class="p-3 rounded-full bg-red-600 hover:bg-red-700 text-white transition-colors" title="End Call"><i class="fa-solid fa-phone-slash"></i></button>
+                        </div>
+
+                        <!-- Waiting Overlay -->
+                        <div id="video-loader" class="absolute inset-0 flex flex-col items-center justify-center bg-brand-black/80 z-30">
+                            <div class="loader mb-4"><span></span><span></span><span></span></div>
+                            <p id="searching-text" class="text-brand-yellow font-bold tracking-widest animate-pulse">SEARCHING FOR PARTNER...</p>
+                            <p id="searching-subtext" class="text-text-muted text-xs mt-2">Checking interests...</p>
+                        </div>
+                    </div>
+                    <!-- Quick Status Note -->
+                    <div id="video-quick-note" class="text-center text-xs text-brand-yellow hidden animate-pulse bg-brand-black/50 py-1 px-4 rounded-full border border-white/5 mx-auto w-max"></div>
+                </div>
+
+                <!-- Group Video Area (Up to 6) -->
+                <div id="group-video-container" class="hidden lg:w-2/3 flex-col gap-4 h-1/2 lg:h-full relative">
+                    <div class="relative flex-grow rounded-2xl overflow-hidden bg-brand-dark border border-white/5 p-2 grid grid-cols-2 md:grid-cols-3 gap-2 auto-rows-fr">
+                        <!-- Slot 1 (You) -->
+                        <div class="bg-gray-800 rounded-xl overflow-hidden relative border-2 border-brand-yellow/50 group">
+                            <video id="group-local-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+                            <div class="absolute bottom-2 left-2 bg-black/50 px-2 rounded text-xs text-brand-yellow font-bold z-10"><span id="group-me-name">You</span></div>
+                            <!-- Icon when muted/no video -->
+                            <div class="absolute top-2 right-2 flex gap-1 z-10">
+                                <i class="fa-solid fa-microphone-slash text-red-500 bg-black/50 rounded-full p-1 text-[10px] hidden" id="group-mute-icon"></i>
+                            </div>
+                        </div>
+                        <!-- Slot 2 -->
+                        <div class="bg-gray-800 rounded-xl overflow-hidden relative">
+                             <img src="https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=400&auto=format&fit=crop" class="w-full h-full object-cover opacity-80">
+                             <div class="absolute bottom-2 left-2 bg-black/50 px-2 rounded text-xs text-white">Stranger 1</div>
+                        </div>
+                        <!-- Slot 3 -->
+                        <div class="bg-gray-800 rounded-xl overflow-hidden relative">
+                            <img src="https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?q=80&w=400&auto=format&fit=crop" class="w-full h-full object-cover opacity-80">
+                            <div class="absolute bottom-2 left-2 bg-black/50 px-2 rounded text-xs text-white">Stranger 2</div>
+                        </div>
+                        <!-- Slot 4 -->
+                        <div class="bg-gray-800 rounded-xl overflow-hidden relative">
+                            <img src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=400&auto=format&fit=crop" class="w-full h-full object-cover opacity-80">
+                            <div class="absolute bottom-2 left-2 bg-black/50 px-2 rounded text-xs text-white">Stranger 3</div>
+                        </div>
+                        <!-- Slot 5 -->
+                        <div class="bg-gray-800 rounded-xl overflow-hidden relative flex items-center justify-center bg-black/40">
+                             <div class="loader"><span></span><span></span><span></span></div>
+                        </div>
+                        <!-- Slot 6 -->
+                        <div class="bg-gray-800 rounded-xl overflow-hidden relative flex items-center justify-center bg-black/40">
+                            <i class="fa-solid fa-user-plus text-white/20 text-3xl"></i>
+                       </div>
+
+                         <!-- Waiting Overlay for Group -->
+                         <div id="group-loader" class="absolute inset-0 flex flex-col items-center justify-center bg-brand-black/90 z-20">
+                            <div class="loader mb-4"><span></span><span></span><span></span></div>
+                            <p class="text-brand-yellow font-bold tracking-widest animate-pulse">JOINING GROUP...</p>
+                        </div>
+                        
+                        <!-- Main Group Control Bar (Moved to Bottom) -->
+                        <div class="absolute bottom-6 left-1/2 transform -translate-x-1/2 flex gap-4 z-30 bg-black/50 backdrop-blur-md px-6 py-3 rounded-full border border-white/10 w-max max-w-[90%] justify-center shadow-2xl">
+                            <button onclick="toggleMute()" id="group-btn-mute" class="p-3 rounded-full bg-gray-700/80 hover:bg-gray-600 text-white transition-colors" title="Mute Mic"><i class="fa-solid fa-microphone"></i></button>
+                            <button onclick="toggleVideo()" id="group-btn-video" class="p-3 rounded-full bg-gray-700/80 hover:bg-gray-600 text-white transition-colors" title="Stop Camera"><i class="fa-solid fa-video"></i></button>
+                            <button onclick="toggleScreenShare()" id="group-btn-share" class="p-3 rounded-full bg-gray-700/80 hover:bg-gray-600 text-white transition-colors" title="Share Screen"><i class="fa-solid fa-display"></i></button>
+                            <button onclick="stopChat()" class="p-3 rounded-full bg-red-600 hover:bg-red-700 text-white transition-colors" title="Leave Group"><i class="fa-solid fa-phone-slash"></i></button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Chat Area Column -->
+                <div class="w-full lg:w-1/3 flex flex-col h-full gap-2 transition-all duration-300" id="chat-column-wrapper">
+                    
+                    <!-- Chat Header (Moved Outside Glass Panel) -->
+                    <div class="p-3 bg-brand-black/60 rounded-xl border border-white/10 flex justify-between items-center shrink-0">
+                        <div class="flex items-center gap-2">
+                            <div class="w-2 h-2 rounded-full bg-gray-500" id="status-dot"></div>
+                            <span class="text-sm font-bold text-gray-300" id="chat-status">Idle</span>
+                        </div>
+                        <div class="flex gap-2">
+                            <!-- Report Button -->
+                            <button onclick="openModal('report-modal')" class="text-text-muted hover:text-red-500 transition-colors" title="Report User">
+                                <i class="fa-solid fa-flag"></i>
+                            </button>
+                            <!-- Request Call (Text Mode Only) -->
+                            <button id="request-call-btn" class="hidden text-brand-yellow hover:text-white transition-colors animate-pulse" title="Request Video Call" onclick="requestVideoCall()">
+                                <i class="fa-solid fa-video"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Chat Container (Glass Panel) -->
+                    <div id="chat-container" class="flex-grow glass-panel rounded-2xl overflow-hidden relative flex flex-col">
+                        
+                        <!-- System Message Area (Inside Chat Box) -->
+                        <div id="system-msg-area" class="px-4 py-2 bg-brand-black/20 border-b border-white/5 hidden">
+                            <div class="text-center text-xs text-text-muted">
+                                <p>Welcome to VibeWire. Be polite and stay safe.</p>
+                            </div>
+                        </div>
+
+                        <!-- Messages Log (Spacing Adjusted: px-4 py-4) -->
+                        <div id="messages" class="flex-grow px-4 py-4 overflow-y-auto space-y-4 no-scrollbar">
+                            <!-- Messages go here -->
+                        </div>
+
+                        <!-- Input Area (Updated Layout) -->
+                        <div class="p-4 bg-brand-black/60 border-t border-white/5 shrink-0">
+                            <div class="flex gap-2 items-center">
+                                <!-- Stop Button -->
+                                <button id="stop-btn" onclick="stopChat()" class="p-3 bg-brand-gray text-text-muted font-bold rounded-lg hover:bg-red-500/20 hover:text-red-500 transition-colors shrink-0">
+                                    <i class="fa-solid fa-stop"></i>
+                                </button>
+                                
+                                <!-- Poll Button (Now in same row) -->
+                                <button id="poll-btn" class="hidden p-3 bg-brand-gray/50 text-brand-yellow hover:bg-brand-gray hover:text-white transition-colors rounded-lg shrink-0" title="Create Poll" onclick="openModal('poll-modal')">
+                                    <i class="fa-solid fa-square-poll-vertical"></i>
+                                </button>
+
+                                <!-- Text Input -->
+                                <div class="flex-grow relative">
+                                    <textarea id="msg-input" rows="1" class="w-full bg-brand-gray/50 border border-white/10 rounded-lg pl-4 pr-12 py-3 text-sm text-white focus:outline-none focus:border-brand-yellow transition-colors resize-none h-[46px] leading-relaxed" placeholder="Type a message..." disabled></textarea>
+                                    
+                                    <!-- Send Button (Inside right edge) -->
+                                    <button onclick="sendMessage()" class="absolute right-2 top-1/2 transform -translate-y-1/2 text-brand-yellow hover:text-white transition-colors p-2">
+                                        <i class="fa-solid fa-paper-plane"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Stopped Overlay -->
+                        <div id="stopped-overlay" class="absolute inset-0 bg-brand-black/95 backdrop-blur-md flex flex-col items-center justify-center z-30 hidden animate-fade-in">
+                            <div class="glass-panel p-8 rounded-2xl border border-white/10 text-center max-w-xs animate-scale-up shadow-2xl">
+                                <div class="w-16 h-16 bg-brand-gray rounded-full flex items-center justify-center mx-auto mb-4 text-3xl text-text-muted">
+                                    <i class="fa-solid fa-link-slash"></i>
+                                </div>
+                                <h3 class="text-2xl font-bold text-white mb-1" id="end-title">Chat Ended</h3>
+                                <p class="text-text-muted text-sm mb-6" id="end-subtitle">You disconnected from the stranger.</p>
+                                
+                                <div class="flex flex-col gap-3">
+                                    <button onclick="nextPartner()" class="w-full py-3 bg-brand-yellow text-brand-black font-bold rounded-xl transition-transform transform hover:scale-105 shadow-lg flex items-center justify-center gap-2">
+                                        <i class="fa-solid fa-rotate-right"></i> New Chat <span class="text-[10px] opacity-60 ml-1">(Esc)</span>
+                                    </button>
+                                    <button onclick="goHome()" class="w-full py-3 bg-transparent border border-white/20 text-white font-medium rounded-xl hover:bg-white/5 transition-colors">
+                                        Go Home
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== MODALS ==================== -->
+
+        <!-- Settings / Start Chat Modal -->
+        <div id="settings-modal" class="fixed inset-0 z-[60] hidden">
+            <div class="absolute inset-0 bg-black/80 backdrop-blur-sm" onclick="closeModal('settings-modal')"></div>
+            <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-lg px-4">
+                <div class="glass-panel p-8 rounded-3xl border border-white/10 relative animate-slide-up shadow-2xl max-h-[90vh] overflow-y-auto">
+                    <button onclick="closeModal('settings-modal')" class="absolute top-4 right-4 text-text-muted hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                    
+                    <h2 class="text-2xl font-bold text-white mb-6 text-center">Customize Your Vibe</h2>
+                    
+                    <div class="space-y-5">
+                        <!-- Nickname -->
+                        <div>
+                            <label class="text-[10px] font-bold text-brand-yellow uppercase tracking-wider mb-1 block">Nickname (Optional)</label>
+                            <input type="text" id="nickname-input" placeholder="Display Name" class="bg-brand-black/50 border border-white/10 rounded-xl px-4 py-3 w-full focus:outline-none focus:border-brand-yellow transition-colors text-sm text-white">
+                        </div>
+                        
+                        <!-- Interests -->
+                        <div>
+                            <label class="text-[10px] font-bold text-brand-yellow uppercase tracking-wider mb-1 block">Your Interests (Optional)</label>
+                            <input type="text" id="interest-input" placeholder="anime, coding, music..." class="bg-brand-black/50 border border-white/10 rounded-xl px-4 py-3 w-full focus:outline-none focus:border-brand-yellow transition-colors text-sm text-white">
+                        </div>
+
+                        <!-- Dropdowns -->
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-1 block">Gender</label>
+                                <select id="gender-select" class="w-full bg-brand-black/50 border border-white/10 rounded-xl px-3 py-3 text-sm text-white focus:outline-none focus:border-brand-yellow transition-colors">
+                                    <option value="any">Any Gender</option>
+                                    <option value="male">Male</option>
+                                    <option value="female">Female</option>
+                                    <option value="nonbinary">Non-binary</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-1 block">Location</label>
+                                <select id="location-select" class="w-full bg-brand-black/50 border border-white/10 rounded-xl px-3 py-3 text-sm text-white focus:outline-none focus:border-brand-yellow transition-colors">
+                                    <option value="global">Global (World)</option>
+                                    <option value="local">Local (Nearby)</option>
+                                    <option value="us">United States</option>
+                                    <option value="ph">Philippines</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="border-t border-white/10 my-4"></div>
+
+                        <!-- Action Buttons -->
+                        <div class="grid grid-cols-1 gap-3">
+                            <div class="grid grid-cols-2 gap-3">
+                                <button onclick="startChat('text')" class="px-4 py-4 bg-brand-yellow text-brand-black font-bold rounded-xl hover:bg-yellow-400 transition-colors flex justify-center items-center gap-2">
+                                    <i class="fa-solid fa-comment-dots"></i> Text Chat
+                                </button>
+                                <button onclick="startChat('video')" class="px-4 py-4 bg-brand-gray text-white border border-white/10 font-bold rounded-xl hover:bg-white/10 transition-colors flex justify-center items-center gap-2">
+                                    <i class="fa-solid fa-video"></i> Video 1v1
+                                </button>
+                            </div>
+                            <button onclick="startChat('group')" class="px-4 py-4 bg-gradient-to-r from-purple-600 to-blue-600 text-white font-bold rounded-xl hover:opacity-90 transition-opacity flex justify-center items-center gap-2">
+                                <i class="fa-solid fa-users-viewfinder"></i> Join Group Video Call
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+         <!-- Create Poll Modal -->
+         <div id="poll-modal" class="fixed inset-0 z-[100] hidden">
+            <div class="absolute inset-0 bg-brand-black/90 backdrop-blur-sm" onclick="closeModal('poll-modal')"></div>
+            <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-md px-4">
+                <div class="glass-panel p-6 rounded-2xl border border-brand-yellow/30 relative animate-scale-up shadow-2xl max-h-[80vh] overflow-y-auto">
+                    <button onclick="closeModal('poll-modal')" class="absolute top-4 right-4 text-text-muted hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                    <h2 class="text-xl font-bold text-brand-yellow mb-4"><i class="fa-solid fa-square-poll-vertical mr-2"></i>Create Poll</h2>
+                    
+                    <form onsubmit="submitPoll(event)" class="space-y-4">
+                        <div>
+                            <label class="text-xs text-text-muted block mb-1">Question</label>
+                            <input type="text" id="poll-question" required placeholder="Ask something..." class="w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none">
+                        </div>
+                        <div class="space-y-2" id="poll-options-container">
+                            <label class="text-xs text-text-muted block">Options</label>
+                            <input type="text" class="poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2" required placeholder="Option 1">
+                            <input type="text" class="poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2" required placeholder="Option 2">
+                        </div>
+                         <!-- Add Option Button -->
+                        <button type="button" onclick="addPollOption()" class="text-xs text-brand-yellow hover:text-white flex items-center gap-1 font-bold">
+                            <i class="fa-solid fa-plus-circle"></i> Add Option
+                        </button>
+
+                        <button type="submit" class="w-full bg-brand-yellow text-brand-black font-bold py-3 rounded-lg transition-colors hover:bg-yellow-400 mt-4">Create Poll</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- Privacy Policy Modal -->
+        <div id="privacy-modal" class="fixed inset-0 z-[100] hidden">
+            <div class="absolute inset-0 bg-brand-black/90 backdrop-blur-sm" onclick="closeModal('privacy-modal')"></div>
+            <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-2xl px-4">
+                <div class="glass-panel p-8 rounded-2xl border border-white/10 relative animate-scale-up shadow-2xl max-h-[80vh] overflow-y-auto">
+                    <button onclick="closeModal('privacy-modal')" class="absolute top-4 right-4 text-text-muted hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                    <h2 class="text-2xl font-bold text-brand-yellow mb-4">Privacy Policy</h2>
+                    <div class="text-sm text-text-muted space-y-4 font-light leading-relaxed">
+                        <p><strong>Last Updated: October 2025</strong></p>
+                        <p>At VibeWire, your privacy is our top priority. This extensive policy outlines how we protect your digital footprint and ensure your data remains your own.</p>
+                        
+                        <h3 class="text-white font-bold mt-4">1. Data Minimization & No-Logs Policy</h3>
+                        <p>We adhere to a strict 'no-logs' policy for chat content. Text, video, and audio streams are transmitted peer-to-peer (P2P) via WebRTC technology. This means data flows directly between users without being routed through or stored on our main servers. Once a chat session ends, the temporary data tunnel is destroyed, and no record of the conversation exists.</p>
+                        
+                        <h3 class="text-white font-bold mt-4">2. Information We Collect</h3>
+                        <p>We minimize data collection to the absolute basics required for functionality:</p>
+                        <ul class="list-disc pl-5 space-y-1">
+                            <li><strong>Connection Data:</strong> Temporary IP addresses and signaling data are used solely to establish the WebRTC handshake. These are not linked to user identities.</li>
+                            <li><strong>Preferences:</strong> We store local settings (like Dark Mode, previous nickname) on your device via LocalStorage.</li>
+                            <li><strong>Usage Metrics:</strong> Aggregated, anonymous data about user counts and regional distribution is used for capacity planning.</li>
+                        </ul>
+
+                        <h3 class="text-white font-bold mt-4">3. Third-Party Services</h3>
+                        <p>We may use third-party STUN/TURN servers to facilitate connections through firewalls. These servers transmit encrypted packets but cannot decrypt the content of your video or text chats. We do not sell data to advertisers.</p>
+                        
+                        <h3 class="text-white font-bold mt-4">4. Cookie Usage</h3>
+                        <p>We do not use tracking cookies for advertising. Essential cookies or LocalStorage entries are used only to remember your 'Terms Accepted' status and UI preferences.</p>
+                        
+                        <h3 class="text-white font-bold mt-4">5. User Responsibility</h3>
+                        <p>While we protect your technical privacy, you are responsible for the personal information you voluntarily share during a chat. We strongly advise against sharing financial details, home addresses, or social media handles with strangers.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Terms Modal -->
+        <div id="terms-modal" class="fixed inset-0 z-[100] hidden">
+           <div class="absolute inset-0 bg-brand-black/90 backdrop-blur-sm" onclick="closeModal('terms-modal')"></div>
+           <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-2xl px-4">
+               <div class="glass-panel p-8 rounded-2xl border border-white/10 relative animate-scale-up shadow-2xl max-h-[80vh] overflow-y-auto">
+                   <button onclick="closeModal('terms-modal')" class="absolute top-4 right-4 text-text-muted hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                   <h2 class="text-2xl font-bold text-brand-yellow mb-4">Terms & Conditions</h2>
+                   <div class="text-sm text-text-muted space-y-4 font-light leading-relaxed">
+                       <p><strong>1. Acceptance of Terms:</strong> By accessing VibeWire, you agree to be bound by these Terms of Service and all applicable laws and regulations. If you do not agree with any of these terms, you are prohibited from using or accessing this site.</p>
+                       
+                       <p><strong>2. Eligibility:</strong> You must be at least 18 years of age to use this service. Access by minors is strictly prohibited. By using this service, you warrant that you have the legal capacity to enter into this agreement.</p>
+                       
+                       <p><strong>3. User Conduct & Prohibited Acts:</strong> You agree not to use the service for any unlawful purpose. Specific prohibitions include, but are not limited to:</p>
+                       <ul class="list-disc pl-5 space-y-1">
+                           <li>Transmission of illegal content, child exploitation material, or terrorism-related content.</li>
+                           <li>Harassment, hate speech, racism, or bullying.</li>
+                           <li>Broadcasting nudity or sexually explicit acts.</li>
+                           <li>Solicitation of minors or advertising commercial services.</li>
+                           <li>Attempting to bypass bans or security measures via VPNs or proxies.</li>
+                       </ul>
+
+                       <p><strong>4. Moderation & Bans:</strong> VibeWire utilizes automated AI systems and human moderation to monitor report signals. We reserve the right to ban any IP address or user ID immediately and without notice for violation of these terms.</p>
+
+                       <p><strong>5. Disclaimer of Warranties:</strong> The service is provided "as is". VibeWire disclaims all warranties, expressed or implied. We do not guarantee that the service will be uninterrupted, secure, or error-free.</p>
+                       
+                       <p><strong>6. Limitation of Liability:</strong> VibeWire shall not be liable for any damages (including, without limitation, damages for loss of data or profit, or due to business interruption) arising out of the use or inability to use the service, or for any conduct of other users found on the platform.</p>
+                   </div>
+               </div>
+           </div>
+        </div>
+
+        <!-- Safety Modal -->
+        <div id="safety-modal" class="fixed inset-0 z-[100] hidden">
+            <div class="absolute inset-0 bg-brand-black/90 backdrop-blur-sm" onclick="closeModal('safety-modal')"></div>
+            <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-2xl px-4">
+                <div class="glass-panel p-8 rounded-2xl border-l-4 border-red-500 relative animate-scale-up shadow-2xl max-h-[80vh] overflow-y-auto">
+                    <button onclick="closeModal('safety-modal')" class="absolute top-4 right-4 text-text-muted hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                    <div class="flex items-center gap-4 mb-6">
+                        <div class="w-12 h-12 bg-red-500/20 rounded-full flex items-center justify-center text-red-500 text-2xl"><i class="fa-solid fa-shield-cat"></i></div>
+                        <h2 class="text-2xl font-bold text-white">Safety Guidelines</h2>
+                    </div>
+                    <div class="text-sm text-text-muted space-y-4">
+                        <p class="text-white font-bold">Your safety is paramount. The internet is a big place, and anonymity can be a double-edged sword. Please follow these extensive guidelines to ensure a positive experience:</p>
+                        
+                        <h4 class="text-brand-yellow font-bold uppercase text-xs tracking-wider mt-4">Personal Information</h4>
+                        <ul class="space-y-3">
+                            <li class="flex items-start gap-3"><i class="fa-solid fa-circle-exclamation text-red-500 mt-1"></i> <span><strong>Never share PII:</strong> Do not reveal your full real name, home address, phone number, email address, or the name of your school or workplace.</span></li>
+                            <li class="flex items-start gap-3"><i class="fa-solid fa-lock text-red-500 mt-1"></i> <span><strong>Financial Safety:</strong> Never send money to anyone you meet here. Scammers often use sob stories to solicit funds. VibeWire will never ask for payment info in chat.</span></li>
+                        </ul>
+
+                        <h4 class="text-brand-yellow font-bold uppercase text-xs tracking-wider mt-4">Interaction Rules</h4>
+                        <ul class="space-y-3">
+                            <li class="flex items-start gap-3"><i class="fa-solid fa-flag text-red-500 mt-1"></i> <span><strong>Report Abuse:</strong> If a user exposes themselves, threatens you, or uses hate speech, use the Flag/Report button immediately. This helps our AI ban them.</span></li>
+                            <li class="flex items-start gap-3"><i class="fa-solid fa-hand text-red-500 mt-1"></i> <span><strong>Stop Interaction:</strong> You are in control. Disconnect immediately if you feel uncomfortable. You do not owe anyone a conversation.</span></li>
+                            <li class="flex items-start gap-3"><i class="fa-solid fa-video-slash text-red-500 mt-1"></i> <span><strong>Screenshots/Recording:</strong> Be aware that other users might record the screen. Do not do anything on camera you wouldn't want public.</span></li>
+                        </ul>
+                        
+                        <p class="mt-4 p-4 bg-red-500/10 rounded-lg text-red-200 text-xs leading-relaxed">
+                            <strong>Law Enforcement Cooperation:</strong> VibeWire maintains a zero-tolerance policy for illegal activities. We cooperate fully with law enforcement agencies regarding investigations into the exploitation of minors, terrorism, or severe cybercrimes, providing whatever metadata is available upon valid legal request.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Report Modal -->
+        <div id="report-modal" class="fixed inset-0 z-[100] hidden">
+            <div class="absolute inset-0 bg-brand-black/90 backdrop-blur-sm" onclick="closeModal('report-modal')"></div>
+            <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-full max-w-md px-4">
+                <div class="glass-panel p-6 rounded-2xl border border-red-500/30 relative animate-scale-up shadow-2xl">
+                    <button onclick="closeModal('report-modal')" class="absolute top-4 right-4 text-text-muted hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                    <h2 class="text-xl font-bold text-red-500 mb-4"><i class="fa-solid fa-triangle-exclamation mr-2"></i>Report User</h2>
+                    
+                    <form onsubmit="submitReport(event)" class="space-y-4">
+                        <div>
+                            <label class="text-xs text-text-muted block mb-1">Reason</label>
+                            <select class="w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-red-500 outline-none">
+                                <option>Inappropriate Content / Nudity</option>
+                                <option>Harassment / Bullying</option>
+                                <option>Spam / Scam</option>
+                                <option>Underage User</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-xs text-text-muted block mb-1">Description (Optional)</label>
+                            <textarea class="w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white h-24 resize-none focus:border-red-500 outline-none"></textarea>
+                        </div>
+                        <div class="text-xs text-text-muted">
+                            Time: <span id="report-time"></span>
+                        </div>
+                        <button type="submit" class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-lg transition-colors">Submit Report</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-brand-dark py-8 border-t border-white/5 text-center mt-auto">
+        <div class="max-w-7xl mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-4">
+            <p class="text-xs text-text-muted">&copy; 2025 VibeWire. Anonymous. Encrypted. Free.</p>
+            <div class="flex flex-wrap justify-center gap-6 text-xs text-text-muted">
+                <button onclick="openModal('privacy-modal')" class="hover:text-white transition-colors">Privacy Policy</button>
+                <button onclick="openModal('terms-modal')" class="hover:text-white transition-colors">Terms & Conditions</button>
+                <button onclick="openModal('safety-modal')" class="hover:text-red-400 transition-colors font-bold">Safety Guidelines</button>
+            </div>
+        </div>
+    </footer>
+  
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  
+<script>
+        // --- VARIABLES ---
+        const socket = io("https://vibewire-server.onrender.com"); // ADDED: Connect to server
+        let currentMode = null; // 'text', 'video', 'group'
+        let isConnected = false;
+        let isMuted = false;
+        let isVideoOff = false;
+        let isScreenSharing = false;
+        let currentUserNickname = "You";
+        let groupParticipants = 1; 
+
+        // ADDED: WebRTC Variables
+        let localStream;
+        let peerConnection;
+        let currentPartnerId = null;
+
+        // --- ELEMENTS ---
+        const homeSection = document.getElementById('home-section');
+        const chatSection = document.getElementById('chat-section');
+        const settingsModal = document.getElementById('settings-modal');
+        const stoppedOverlay = document.getElementById('stopped-overlay');
+        const msgInput = document.getElementById('msg-input');
+        const messagesDiv = document.getElementById('messages');
+        const videoLoader = document.getElementById('video-loader');
+        const groupLoader = document.getElementById('group-loader');
+        const chatContainer = document.getElementById('chat-container');
+        const videoContainer = document.getElementById('video-container');
+        const groupVideoContainer = document.getElementById('group-video-container');
+        const systemMsgArea = document.getElementById('system-msg-area');
+        const videoQuickNote = document.getElementById('video-quick-note');
+          
+        // --- NAVIGATION & MODALS ---
+        function showPage(page) {
+            if (page === 'home') {
+                homeSection.classList.remove('hidden');
+                chatSection.classList.add('hidden');
+                stopChat(true); 
+            } else if (page === 'chat') {
+                homeSection.classList.add('hidden');
+                chatSection.classList.remove('hidden');
+            }
+        }
+
+        function goHome() {
+            showPage('home');
+        }
+
+        function openModal(id) {
+            document.getElementById(id).classList.remove('hidden');
+            if(id === 'report-modal') {
+                document.getElementById('report-time').innerText = new Date().toLocaleString();
+            }
+        }
+
+        function closeModal(id) {
+            document.getElementById(id).classList.add('hidden');
+        }
+
+        // UPDATED: Now requests camera for video chat
+        function openSettingsModal() {
+            const nick = document.getElementById('nickname-input').value.trim();
+            currentUserNickname = nick || "You";
+            
+            // Switch to Chat UI
+            homeSection.classList.add('hidden');
+            chatSection.classList.remove('hidden');
+
+            // If entering video mode, get local stream
+            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                navigator.mediaDevices.getUserMedia({video: true, audio: true}).then(stream => {
+                    localStream = stream;
+                    const localVid = document.getElementById('local-video');
+                    if(localVid) localVid.srcObject = stream;
+                }).catch(e => console.log("Camera blocked or not found."));
+            }
+            
+            openModal('settings-modal');
+        }
+
+// --- CHAT LOGIC ---
+
+        function startChat(mode, preserveChat = false) {
+            closeModal('settings-modal');
+            currentMode = mode;
+            
+            // Get inputs
+            const nick = document.getElementById('nickname-input').value.trim();
+            currentUserNickname = nick || "You";
+            
+            showPage('chat');
+            
+            // Reset Layout Classes
+            videoContainer.classList.add('hidden');
+            videoContainer.classList.remove('flex');
+            groupVideoContainer.classList.add('hidden');
+            groupVideoContainer.classList.remove('flex');
+            
+            const chatWrapper = document.getElementById('chat-column-wrapper');
+
+            // Default Chat Container State
+            chatWrapper.classList.remove('lg:w-1/3');
+            chatWrapper.classList.add('lg:w-full');
+            chatWrapper.classList.remove('h-[35vh]', 'resizable-chat');
+            chatWrapper.classList.add('h-full');
+            document.getElementById('request-call-btn').classList.add('hidden');
+            
+            // Poll button is now available in all modes (Group/Video/Text)
+            document.getElementById('poll-btn').classList.remove('hidden');
+
+            if (mode === 'video') {
+                videoContainer.classList.remove('hidden');
+                videoContainer.classList.add('flex');
+                
+                // Desktop sizing
+                chatWrapper.classList.remove('lg:w-full');
+                chatWrapper.classList.add('lg:w-1/3');
+                
+                // Mobile sizing and resizing logic
+                if (window.innerWidth < 1024) {
+                    chatWrapper.classList.remove('h-full');
+                    chatWrapper.classList.add('h-[35vh]', 'resizable-chat'); 
+                }
+                
+            } else if (mode === 'group') {
+                groupVideoContainer.classList.remove('hidden');
+                groupVideoContainer.classList.add('flex');
+                
+                chatWrapper.classList.remove('lg:w-full');
+                chatWrapper.classList.add('lg:w-1/3');
+
+                // Mobile sizing for group as well
+                 if (window.innerWidth < 1024) {
+                    chatWrapper.classList.remove('h-full');
+                    chatWrapper.classList.add('h-[35vh]', 'resizable-chat');
+                }
+                
+                // Update Name
+                if(document.getElementById('group-me-name')) {
+                    document.getElementById('group-me-name').innerText = currentUserNickname;
+                }
+            } else {
+                // Text Mode specific buttons
+                document.getElementById('request-call-btn').classList.remove('hidden');
+            }
+
+            // Only clear/reset connection if not preserving chat (upgrading)
+            if (!preserveChat) {
+                nextPartner();
+            } else {
+                // We are preserving chat, but we need to "reconnect" video visually
+                if(mode === 'video' || mode === 'group') {
+                   videoLoader.classList.remove('hidden');
+                   
+                   // NEW: If upgrading, we need to re-negotiate the WebRTC connection for video
+                   // We emit find_partner again with the current interest to let the server know
+                   const interestValue = document.getElementById('interest-input').value.trim();
+                   socket.emit("find_partner", { interest: interestValue });
+
+                   setTimeout(() => {
+                       videoLoader.classList.add('hidden');
+                       videoQuickNote.innerText = "System: Switched to Video Mode.";
+                       videoQuickNote.classList.remove('hidden');
+                       setTimeout(() => videoQuickNote.classList.add('hidden'), 3000);
+                   }, 1500);
+                }
+            }
+        }
+
+        // UPDATED: Now talks to the server to find a partner
+        function nextPartner() {
+            // Reset UI
+            stoppedOverlay.classList.add('hidden');
+            messagesDiv.innerHTML = ''; // Clear for new partner
+            
+            // Update System Message Area (Outside Chat)
+            systemMsgArea.classList.remove('hidden');
+            
+            // 1. Tip Note Logic (Yellow Badge)
+            systemMsgArea.innerHTML = `
+                <div class="flex flex-col items-center w-full py-2">
+                    <div class="text-center text-xs text-gray-500 mb-2">
+                        <p>Welcome to VibeWire, ${currentUserNickname}. Be polite and stay safe.</p>
+                    </div>
+                    
+                    <div id="chat-tip-note" class="bg-yellow-100 border border-yellow-300 text-yellow-800 px-3 py-1 rounded-full text-[10px] font-bold shadow-sm animate-bounce transition-opacity duration-500">
+                        💡 Tip: Don't be shy — Say "Hello" first!
+                    </div>
+                </div>
+            `;
+            
+            // 2. Hide the tip after 10 seconds
+            setTimeout(() => {
+                const tip = document.getElementById('chat-tip-note');
+                if(tip) {
+                    tip.classList.add('opacity-0'); // Fade out effect
+                    setTimeout(() => tip.classList.add('hidden'), 500); // Fully hide
+                }
+            }, 10000);
+
+            msgInput.value = '';
+            msgInput.disabled = true;
+            
+            // Status Update
+            isConnected = false;
+            let statusText = "LOADING...";
+            let subText = "Please wait while we process your request....";
+            const interest = document.getElementById('interest-input').value.trim();
+            
+            if (interest) {
+                statusText = `LOADING...`;
+                subText = "Please wait while we process your request...";
+            }
+            if (currentMode === 'group') {
+                statusText = "LOADING...";
+                subText = "Please wait while we process your request...";
+            }
+
+            document.getElementById('searching-text').innerText = statusText;
+            document.getElementById('searching-subtext').innerText = subText;
+            document.getElementById('chat-status').innerText = "Searching...";
+            document.getElementById('status-dot').className = "w-2 h-2 rounded-full bg-yellow-500 animate-pulse";
+
+            // Show appropriate loader
+            if(currentMode === 'video') videoLoader.classList.remove('hidden');
+            if(currentMode === 'group') groupLoader.classList.remove('hidden');
+
+            // NEW: Signal server to find a partner
+            if (peerConnection) peerConnection.close();
+            socket.emit("find_partner", { interest });
+        }
+
+        // Keep your original Connect UI animation, but call it when server matches
+        function connect() {
+            // 1. Show "Securing Link" Pop-up Animation
+            const loadingHTML = `
+                <div class="h-full w-full flex flex-col items-center justify-center">
+                    <div class="bg-gray-900/90 backdrop-blur-sm border border-white/10 px-8 py-6 rounded-2xl shadow-2xl flex flex-col items-center transform transition-all animate-[fadeIn_0.3s_ease-out]">
+                        
+                        <div class="relative w-14 h-14 mb-4">
+                            <div class="absolute inset-0 rounded-full border-4 border-white/5"></div>
+                            <div class="absolute inset-0 rounded-full border-4 border-t-brand-yellow border-r-transparent border-b-transparent border-l-transparent animate-spin"></div>
+                            <i class="fa-solid fa-shield-halved absolute inset-0 flex items-center justify-center text-sm text-white/30"></i>
+                        </div>
+                        
+                        <h3 class="text-white font-bold text-sm tracking-widest mb-1">SECURING LINK</h3>
+                        <div class="flex items-center gap-2 bg-black/20 px-3 py-1 rounded-full border border-white/5">
+                            <span class="w-1.5 h-1.5 rounded-full bg-brand-yellow animate-pulse"></span>
+                            <p class="text-[10px] text-gray-400 font-mono uppercase">Encrypting End-to-End...</p>
+                        </div>
+
+                    </div>
+                </div>
+            `;
+            
+            messagesDiv.innerHTML = loadingHTML;
+            msgInput.disabled = true;
+
+            // 2. After 2 Seconds: Show "Connected" + "Start Conversation" Placeholder
+            setTimeout(() => {
+                messagesDiv.innerHTML = `
+                    <div id="chat-placeholder" class="h-full w-full flex flex-col items-center justify-center text-gray-300 opacity-60 select-none animate-pulse">
+                        <div class="bg-gray-100/10 p-4 rounded-full mb-3">
+                            <i class="fa-regular fa-comment-dots text-4xl"></i>
+                        </div>
+                        <p class="text-sm font-medium">Start the conversation!</p>
+                        <p class="text-xs text-gray-400 mt-1">Say "Hello" to break the ice.</p>
+                    </div>
+                `;
+
+                isConnected = true;
+                msgInput.disabled = false;
+                msgInput.focus();
+                document.getElementById('chat-status').innerText = "Connected";
+                document.getElementById('status-dot').className = "w-2 h-2 rounded-full bg-green-500";
+                
+                videoLoader.classList.add('hidden');
+                groupLoader.classList.add('hidden');
+            }, 2000); 
+        }
+
+        function stopChat(silent = false) {
+            isConnected = false;
+            msgInput.disabled = true;
+            document.getElementById('chat-status').innerText = "Disconnected";
+            document.getElementById('status-dot').className = "w-2 h-2 rounded-full bg-red-500";
+            
+            socket.emit("leave_chat"); // NEW: Tell server we left
+
+            if (!silent) {
+                stoppedOverlay.classList.remove('hidden');
+                const title = document.getElementById('end-title');
+                const sub = document.getElementById('end-subtitle');
+                
+                if (currentMode === 'video' || currentMode === 'group') {
+                    title.innerText = "VideoChat Ended";
+                } else {
+                    title.innerText = "Chat Ended";
+                }
+                sub.innerText = "You disconnected from the stranger.";
+
+                document.getElementById('nickname-input').value = "";
+                document.getElementById('interest-input').value = "";
+            }
+        }
+
+        // UPDATED: Sends real message to partner
+        function sendMessage() {
+            const text = msgInput.value.trim();
+            if (!text || !isConnected) return;
+            
+            addBubble(text, true);
+            socket.emit("chat_message", { target: currentPartnerId, message: text }); // NEW: Socket emit
+            msgInput.value = '';
+        }
+
+        function addBubble(text, isMe) {
+            const placeholder = document.getElementById('chat-placeholder');
+            if (placeholder) {
+                placeholder.remove(); 
+            }
+
+            const div = document.createElement('div');
+            
+            if (isMe) {
+                div.className = "flex w-full justify-end mb-2";
+                div.innerHTML = `
+                    <div class="flex flex-col items-end max-w-[85%]">
+                        <span class="text-[10px] text-gray-500 mb-0.5 mr-2">${currentUserNickname}</span>
+                        <div class="bg-brand-yellow text-brand-black px-4 py-2 rounded-2xl rounded-tr-none shadow-md text-sm font-medium break-words">
+                            ${text}
+                        </div>
+                    </div>
+                `;
+            } else {
+                div.className = "flex w-full justify-start mb-2";
+                div.innerHTML = `
+                    <div class="flex flex-col items-start max-w-[85%]">
+                        <span class="text-[10px] text-gray-500 mb-0.5 ml-2">Stranger</span>
+                        <div class="bg-gray-200 text-gray-900 px-4 py-2 rounded-2xl rounded-tl-none shadow-md text-sm font-medium break-words">
+                            ${text}
+                        </div>
+                    </div>
+                `;
+            }
+            
+            messagesDiv.appendChild(div);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function receiveMessage(text) {
+            addBubble(text, false);
+        }
+
+        // --- CONTROLS ---
+
+        function toggleMute() {
+            isMuted = !isMuted;
+            if(localStream) localStream.getAudioTracks()[0].enabled = !isMuted; // REAL TRACK TOGGLE
+            const btns = [document.getElementById('btn-mute'), document.getElementById('group-btn-mute')];
+            const groupIcon = document.getElementById('group-mute-icon');
+
+            btns.forEach(btn => {
+                if(!btn) return;
+                if(isMuted) {
+                    btn.classList.add('bg-red-500');
+                    btn.classList.remove('bg-gray-700/80');
+                    btn.innerHTML = '<i class="fa-solid fa-microphone-slash"></i>';
+                } else {
+                    btn.classList.remove('bg-red-500');
+                    btn.classList.add('bg-gray-700/80');
+                    btn.innerHTML = '<i class="fa-solid fa-microphone"></i>';
+                }
+            });
+            
+            if(groupIcon) {
+                if(isMuted) groupIcon.classList.remove('hidden');
+                else groupIcon.classList.add('hidden');
+            }
+        }
+
+        function toggleVideo() {
+            isVideoOff = !isVideoOff;
+            if(localStream) localStream.getVideoTracks()[0].enabled = !isVideoOff; // REAL TRACK TOGGLE
+            const btns = [document.getElementById('btn-video'), document.getElementById('group-btn-video')];
+            const overlay = document.getElementById('local-video-muted-overlay');
+
+            btns.forEach(btn => {
+                if(!btn) return;
+                if(isVideoOff) {
+                    btn.classList.add('bg-red-500');
+                    btn.classList.remove('bg-gray-700/80');
+                    btn.innerHTML = '<i class="fa-solid fa-video-slash"></i>';
+                } else {
+                    btn.classList.remove('bg-red-500');
+                    btn.classList.add('bg-gray-700/80');
+                    btn.innerHTML = '<i class="fa-solid fa-video"></i>';
+                }
+            });
+
+            if(overlay) {
+                if(isVideoOff) overlay.classList.remove('hidden');
+                else overlay.classList.add('hidden');
+            }
+        }
+
+        function toggleScreenShare() {
+            isScreenSharing = !isScreenSharing;
+            const btns = [document.getElementById('btn-share'), document.getElementById('group-btn-share')];
+            btns.forEach(btn => {
+                 if(!btn) return;
+                 if(isScreenSharing) {
+                    btn.classList.add('text-blue-400');
+                 } else {
+                    btn.classList.remove('text-blue-400');
+                 }
+            });
+            if(isScreenSharing) alert("Simulating Screen Share started...");
+        }
+
+        function requestVideoCall() {
+            if(!isConnected) return;
+            const btn = document.getElementById('request-call-btn');
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+            setTimeout(() => {
+                btn.innerHTML = '<i class="fa-solid fa-video"></i>';
+                startChat('video', true);
+            }, 1000);
+        }
+
+        function submitReport(e) {
+            e.preventDefault();
+            const btn = e.target.querySelector('button');
+            const originalText = btn.innerText;
+            btn.innerText = "Report Sent!";
+            btn.classList.add('bg-green-600');
+            
+            setTimeout(() => {
+                closeModal('report-modal');
+                btn.innerText = originalText;
+                btn.classList.remove('bg-green-600');
+                e.target.reset();
+            }, 1500);
+        }
+
+        // --- POLL FEATURE ---
+        
+        function addPollOption() {
+            const container = document.getElementById('poll-options-container');
+            const count = container.querySelectorAll('input').length + 1;
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2';
+            input.placeholder = `Option ${count}`;
+            input.required = true;
+            container.appendChild(input);
+        }
+
+        function submitPoll(e) {
+            e.preventDefault();
+            const q = document.getElementById('poll-question').value;
+            const inputs = document.querySelectorAll('.poll-option-input');
+            const options = Array.from(inputs).map(input => input.value).filter(val => val.trim() !== "");
+
+            if (options.length < 2) {
+                alert("Please provide at least 2 options.");
+                return;
+            }
+
+            if (!isConnected) {
+                alert("You need to be connected to a stranger to create a poll.");
+                return;
+            }
+
+            addPollBubble(q, options, true);
+            closeModal('poll-modal');
+            e.target.reset();
+            
+            const container = document.getElementById('poll-options-container');
+            container.innerHTML = `
+                <label class="text-xs text-text-muted block">Options</label>
+                <input type="text" class="poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2" required placeholder="Option 1">
+                <input type="text" class="poll-option-input w-full bg-brand-black border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:border-brand-yellow outline-none mb-2" required placeholder="Option 2">
+            `;
+        }
+
+        const pollData = {}; 
+
+        function addPollBubble(question, options, isMe) {
+             const div = document.createElement('div');
+             div.className = `flex w-full ${isMe ? 'justify-end' : 'justify-start'} mb-1`;
+             const pollId = 'poll-' + Math.floor(Math.random() * 100000);
+             pollData[pollId] = { votes: new Array(options.length).fill(0), total: 0 };
+             
+             let optionsHTML = '';
+             options.forEach((opt, idx) => {
+                 optionsHTML += `
+                    <button onclick="votePoll(this, '${pollId}', ${idx})" class="w-full text-left px-3 py-2 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-xs transition-colors relative overflow-hidden group mb-2">
+                        <span class="relative z-10 font-medium">${opt}</span>
+                        <div class="absolute inset-0 bg-brand-yellow/20 w-0 transition-all duration-500" id="${pollId}-bar-${idx}"></div>
+                        <span class="absolute right-3 top-2 text-xs font-mono opacity-50" id="${pollId}-count-${idx}">0%</span>
+                    </button>
+                 `;
+             });
+
+             const content = `
+                <div class="flex flex-col ${isMe ? 'items-end' : 'items-start'} max-w-[85%] md:max-w-[70%] w-full sm:w-auto">
+                    <span class="text-[10px] text-text-muted mb-0.5 px-1">${isMe ? currentUserNickname : 'Stranger'} created a poll</span>
+                    <div class="p-4 rounded-2xl text-sm bubble-poll shadow-lg" id="${pollId}">
+                        <div class="font-bold text-brand-yellow mb-3 text-base border-b border-white/10 pb-2">${question}</div>
+                        <div class="space-y-1">
+                            ${optionsHTML}
+                        </div>
+                        <div class="mt-2 text-[10px] text-text-muted text-right">Total Votes: <span id="${pollId}-total">0</span></div>
+                    </div>
+                </div>
+            `;
+            div.innerHTML = content;
+            messagesDiv.appendChild(div);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function votePoll(btn, pollId, optionIndex) {
+            if(btn) {
+                const pollDiv = document.getElementById(pollId);
+                const buttons = pollDiv.querySelectorAll('button');
+                buttons.forEach(b => b.disabled = true);
+                btn.classList.add('border-brand-yellow');
+                btn.classList.remove('border-white/10');
+            }
+            updatePollUI(pollId, optionIndex);
+        }
+
+        function updatePollUI(pollId, optionIndex) {
+            const data = pollData[pollId];
+            if(!data) return;
+            data.votes[optionIndex]++;
+            data.total++;
+            const totalEl = document.getElementById(`${pollId}-total`);
+            if(totalEl) totalEl.innerText = data.total;
+
+            data.votes.forEach((voteCount, idx) => {
+                const percentage = ((voteCount / data.total) * 100).toFixed(0) + '%';
+                const bar = document.getElementById(`${pollId}-bar-${idx}`);
+                const countText = document.getElementById(`${pollId}-count-${idx}`);
+                if(bar) bar.style.width = percentage;
+                if(countText) countText.innerText = percentage;
+            });
+        }
+
+        // --- UTILS ---
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (!homeSection.classList.contains('hidden')) return;
+                nextPartner();
+            }
+            if (e.key === 'Enter' && !msgInput.disabled && document.activeElement === msgInput) {
+                sendMessage();
+            }
+        });
+
+        // Online Count Ticker
+        setInterval(() => {
+            const el = document.getElementById('online-count');
+            let count = parseInt(el.innerText.replace(/,/g, ''));
+            count += Math.floor(Math.random() * 10) - 5;
+            el.innerText = count.toLocaleString();
+        }, 3000);
+
+        window.addEventListener('resize', () => {
+             const chatWrapper = document.getElementById('chat-column-wrapper');
+             if(currentMode === 'video' || currentMode === 'group') {
+                 if (window.innerWidth < 1024) {
+                    chatWrapper.classList.remove('h-full');
+                    chatWrapper.classList.add('h-[35vh]', 'resizable-chat');
+                } else {
+                    chatWrapper.classList.add('h-full');
+                    chatWrapper.classList.remove('h-[35vh]', 'resizable-chat');
+                }
+             }
+        });
+
+        // ==========================================
+        // ADDED: REAL SERVER SIGNALING LISTENERS
+        // ==========================================
+
+        socket.on('matched', async ({ partner, initiator }) => {
+            currentPartnerId = partner;
+            connect(); // Triggers your original "Securing Link" animation
+            
+            // Setup WebRTC
+            peerConnection = new RTCPeerConnection({ iceServers: [{urls: 'stun:stun.l.google.com:19302'}] });
+            
+            if (localStream) {
+                localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+            }
+
+            peerConnection.ontrack = e => {
+                const remoteVid = document.getElementById('remote-video');
+                if(remoteVid) remoteVid.srcObject = e.streams[0];
+            };
+
+            peerConnection.onicecandidate = e => {
+                if(e.candidate) socket.emit('signal', { target: partner, signal: { type: 'candidate', candidate: e.candidate } });
+            };
+
+            if (initiator) {
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+                socket.emit('signal', { target: partner, signal: { type: 'sdp', sdp: offer } });
+            }
+        });
+
+        socket.on('signal', async ({ signal }) => {
+            if (!peerConnection) return;
+            if (signal.type === 'sdp') {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+                if (signal.sdp.type === 'offer') {
+                    const answer = await peerConnection.createAnswer();
+                    await peerConnection.setLocalDescription(answer);
+                    socket.emit('signal', { target: currentPartnerId, signal: { type: 'sdp', sdp: answer } });
+                }
+            } else if (signal.type === 'candidate') {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        });
+
+        socket.on('chat_message', (msg) => {
+            addBubble(msg, false); // Real stranger message
+        });
+
+        socket.on('partner_left', () => {
+            stopChat(false);
+        });
+
+    </script>
 </body>
 </html>
